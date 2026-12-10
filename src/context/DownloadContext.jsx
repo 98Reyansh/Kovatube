@@ -202,10 +202,10 @@ export function DownloadProvider({ children }) {
   // the group was created) so the Downloaded tab can update as it fills in.
   useEffect(() => {
     if (!api?.onPlaylistUpdate) return
-    const onUpdate = () => { refreshPlaylists() }
+    const onUpdate = () => { refreshCompleted() }
     api.onPlaylistUpdate(onUpdate)
     return () => { api.removePlaylistUpdateListeners?.() }
-  }, [refreshPlaylists])
+  }, [refreshCompleted])
 
   // Auto-sync start/finish, so the UI can spin the playlist's sync control.
   useEffect(() => {

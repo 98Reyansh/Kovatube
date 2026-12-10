@@ -50,9 +50,10 @@ export function AuthProvider({ children }) {
     setSigningIn(true)
     try {
       const st = await api.ytAuthSignIn()
-      setSignedIn(!!st?.ok)
+      const signed = !!(st?.signedIn || st?.ok)
+      setSignedIn(signed)
       setAccount(st?.account || null)
-      return st?.ok
+      return signed
     } catch (e) {
       console.error('[Auth] signIn error:', e)
       return false

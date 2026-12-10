@@ -42,7 +42,7 @@ function VideoCard({ video }) {
     <Link to={`/video/${video.id}`} onPointerDown={() => prewarmNow(video.id)} onMouseEnter={() => prewarmOnHover(video.id)} className="group flex flex-col">
       <div className="relative aspect-video bg-neutral-200 dark:bg-neutral-900 rounded-md overflow-hidden">
           {video.thumbnail ? (
-            <img src={video.thumbnail} alt={video.title} className="w-full h-full object-cover" loading="lazy" />
+            <img src={video.thumbnail} alt={video.title} className="w-full h-full object-cover" loading="lazy" decoding="async" />
           ) : (
             <div className="w-full h-full flex items-center justify-center">
               <svg className="w-10 h-10 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -166,7 +166,7 @@ export default function FypFeed() {
         </EmptyState>
       ) : (
         <>
-          <div className="reveal-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+          <div className="reveal-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-8">
             {feed.map((video, i) => (
               <div key={video.id}>
                 <VideoCard video={video} />

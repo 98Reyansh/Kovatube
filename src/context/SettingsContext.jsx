@@ -29,6 +29,7 @@ const DEFAULTS = {
   fypSource: 'auto', // 'auto' (personalized when signed in) | 'signedIn' | 'anon'
   welcomed: false, // first-launch welcome has been dismissed
   navPosition: 'side', // 'side' | 'top'
+  sidebarCollapsed: false,
   playerBar: 'pill', // 'pill' | 'full'
   lyricAnimation: 'karaoke', // 'karaoke' | 'rise' | 'glow' | 'bounce' | 'fade'
   lyricShader: true, // fluid album-art background on the full player
@@ -75,7 +76,8 @@ export function SettingsProvider({ children }) {
     root.classList.toggle('amoled', settings.theme === 'amoled')
     root.classList.toggle('material', settings.theme === 'material')
     root.classList.toggle('music-apple', settings.musicStyle === 'apple')
-  }, [settings.theme, settings.musicStyle])
+    root.classList.toggle('sidebar-collapsed', settings.navPosition !== 'top' && settings.sidebarCollapsed === true)
+  }, [settings.theme, settings.musicStyle, settings.navPosition, settings.sidebarCollapsed])
 
   useEffect(() => {
     const preset = ACCENT_PRESETS[settings.accentColor] || ACCENT_PRESETS.red

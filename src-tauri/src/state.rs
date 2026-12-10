@@ -17,6 +17,7 @@ pub struct FetchOut {
 pub struct DownloadSlot {
     pub child: Arc<Mutex<Option<Child>>>,
     pub cancel: Arc<AtomicBool>,
+    pub video_id: String,
 }
 
 pub struct Relay {

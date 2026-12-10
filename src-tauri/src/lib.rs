@@ -110,8 +110,15 @@ pub fn run() {
             let paths = paths::Paths::resolve();
             let port = proxy::start(client.clone(), &paths);
             AppState::install(AppState::new(port, client.clone()));
-            let _ = tauri::async_runtime::spawn_blocking(|| {
-                crate::state::repair_saved_playlists();
+            let resume = app.handle().clone();
+            let backfill = app.handle().clone();
+            let _ = tauri::async_runtime::spawn(async move {
+                let resume_for_block = resume;
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    crate::state::repair_saved_playlists();
+                    crate::downloads::resume_playlist_downloads(resume_for_block);
+                }).await;
+                crate::downloads::backfill_library(backfill).await;
             });
             if std::env::var("KOVATUBE_SPIKE").ok().as_deref() == Some("1") {
                 let app_handle = app.handle().clone();
@@ -149,6 +156,7 @@ pub fn run() {
             Ok(())
         })
         .on_page_load(|webview, payload| {
+            auth::note_signin_page(webview.label(), payload.url().as_str());
             if payload.event() != tauri::webview::PageLoadEvent::Finished {
                 return;
             }
@@ -158,6 +166,7 @@ pub fn run() {
                 "music" => state.music_ready.store(true, Ordering::Relaxed),
                 _ => {}
             }
+            auth::note_signin_page(webview.label(), payload.url().as_str());
             if std::env::var("KOVATUBE_SPIKE").ok().as_deref() == Some("1") {
                 let port = state.proxy_port;
                 let url = payload.url().as_str();

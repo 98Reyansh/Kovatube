@@ -286,7 +286,7 @@ pub async fn yt_comment_create(app: AppHandle, args: Value) -> Value {
     if !auth::status_value(&app).get("signedIn").and_then(|v| v.as_bool()).unwrap_or(false) {
         return json!({ "ok": false, "reason": "Sign in to comment" });
     }
-    let watch = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": "2.20231219.04.00", "hl": "en", "gl": "US" } }, "videoId": video_id });
+    let watch = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": "2.20261116.00.00", "hl": "en", "gl": "US" } }, "videoId": video_id });
     let page = match auth::authed_post(&app, &state, "session", "next", &watch, "https://www.youtube.com").await {
         Ok(v) => v,
         Err(e) => return json!({ "ok": false, "reason": e }),
@@ -295,7 +295,7 @@ pub async fn yt_comment_create(app: AppHandle, args: Value) -> Value {
     let params = parsed.get("createParams").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if params.is_empty() { return json!({ "ok": false, "reason": "Comments are turned off for this video" }); }
     let body = json!({
-        "context": { "client": { "clientName": "WEB", "clientVersion": "2.20231219.04.00", "hl": "en", "gl": "US" } },
+        "context": { "client": { "clientName": "WEB", "clientVersion": "2.20261116.00.00", "hl": "en", "gl": "US" } },
         "commentText": text,
         "createCommentParams": params
     });
@@ -460,15 +460,48 @@ pub async fn yt_music_search(args: Value) -> Value {
     youtube::music_search(&state.http, query).await
 }
 
-#[tauri::command]
-pub async fn yt_music_browse(browseId: String) -> Value {
+fn music_context_body(extra: Value) -> Value {
+    let mut body = json!({ "context": { "client": youtube::music_client() } });
+    if let (Some(obj), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            obj.insert(key.clone(), value.clone());
+        }
+    }
+    body
+}
+
+async fn music_authed_page(app: &AppHandle, browse_id: &str, continuation: &str) -> Result<Value, String> {
     let state = crate::state::AppState::global();
+    let extra = if continuation.is_empty() {
+        json!({ "browseId": browse_id })
+    } else {
+        json!({ "continuation": continuation })
+    };
+    let data = auth::authed_post(app, &state, "music", "browse", &music_context_body(extra), "https://music.youtube.com").await?;
+    Ok(youtube::music_page(&data, browse_id))
+}
+
+#[tauri::command]
+pub async fn yt_music_browse(app: AppHandle, browseId: String) -> Value {
+    let state = crate::state::AppState::global();
+    let signed = auth::status_value(&app).get("signedIn").and_then(|v| v.as_bool()).unwrap_or(false);
+    if signed {
+        if let Ok(page) = music_authed_page(&app, &browseId, "").await {
+            return page;
+        }
+    }
     youtube::music_browse(&state.http, &browseId, "", None).await.unwrap_or_else(|e| json!({ "header": { "title": browseId }, "tracks": [], "error": e }))
 }
 
 #[tauri::command]
-pub async fn yt_music_more(continuation: String) -> Value {
+pub async fn yt_music_more(app: AppHandle, continuation: String) -> Value {
     let state = crate::state::AppState::global();
+    let signed = auth::status_value(&app).get("signedIn").and_then(|v| v.as_bool()).unwrap_or(false);
+    if signed {
+        if let Ok(page) = music_authed_page(&app, "", &continuation).await {
+            return page;
+        }
+    }
     youtube::music_browse(&state.http, "", &continuation, None).await.unwrap_or_else(|e| json!({ "tracks": [], "error": e }))
 }
 
@@ -478,9 +511,20 @@ pub async fn yt_music_library(app: AppHandle) -> Value {
     if !auth::status_value(&app).get("signedIn").and_then(|v| v.as_bool()).unwrap_or(false) {
         return json!({ "signedIn": false, "shelves": [], "items": [] });
     }
-    let body = json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20240318.01.00", "hl": "en", "gl": "US" } }, "browseId": "FEmusic_library_landing" });
+    let body = json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20241120.01.00", "hl": "en", "gl": "US" } }, "browseId": "FEmusic_library_landing" });
     match auth::authed_post(&app, &state, "music", "browse", &body, "https://music.youtube.com").await {
-        Ok(data) => json!({ "signedIn": true, "shelves": youtube::music_shelves(&data), "items": youtube::music_tracks(&data) }),
+        Ok(data) => {
+            let shelves = youtube::music_shelves(&data);
+            let mut items = youtube::music_tracks(&data);
+            if items.is_empty() {
+                for shelf in &shelves {
+                    if let Some(list) = shelf.get("items").and_then(|v| v.as_array()) {
+                        items.extend(list.clone());
+                    }
+                }
+            }
+            json!({ "signedIn": true, "shelves": shelves, "items": items })
+        }
         Err(_) => json!({ "signedIn": true, "shelves": [], "items": [] }),
     }
 }
@@ -491,7 +535,7 @@ pub async fn yt_music_liked_ids(app: AppHandle) -> Vec<String> {
     if !auth::status_value(&app).get("signedIn").and_then(|v| v.as_bool()).unwrap_or(false) {
         return Vec::new();
     }
-    let body = json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20240318.01.00", "hl": "en", "gl": "US" } }, "browseId": "FEmusic_liked_videos" });
+    let body = json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20241120.01.00", "hl": "en", "gl": "US" } }, "browseId": "FEmusic_liked_videos" });
     let Ok(data) = auth::authed_post(&app, &state, "music", "browse", &body, "https://music.youtube.com").await else { return Vec::new() };
     youtube::music_tracks(&data).into_iter().filter_map(|t| t.get("videoId").and_then(|v| v.as_str()).map(|s| s.to_string())).collect()
 }
@@ -502,7 +546,7 @@ pub async fn yt_music_rate(app: AppHandle, args: Value) -> Value {
     let video_id = args.get("videoId").and_then(|v| v.as_str()).unwrap_or("");
     let like = args.get("like").and_then(|v| v.as_bool()).unwrap_or(false);
     let endpoint = if like { "like/like" } else { "like/removelike" };
-    let body = json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20240318.01.00", "hl": "en", "gl": "US" } }, "target": { "videoId": video_id } });
+    let body = json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20241120.01.00", "hl": "en", "gl": "US" } }, "target": { "videoId": video_id } });
     match auth::authed_post(&app, &state, "music", endpoint, &body, "https://music.youtube.com").await {
         Ok(_) => json!({ "ok": true }),
         Err(e) => json!({ "ok": false, "reason": e }),
@@ -512,23 +556,44 @@ pub async fn yt_music_rate(app: AppHandle, args: Value) -> Value {
 #[tauri::command]
 pub async fn yt_music_lyrics(args: Value) -> Value {
     let state = crate::state::AppState::global();
-    let file = args.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
+    let mut file = args.get("filePath").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let title = arg_text(&args, "title");
+    let artist = arg_text(&args, "artist");
+    let album = arg_text(&args, "album");
+    let duration = arg_text(&args, "duration");
+    let video_id = arg_text(&args, "videoId");
+    if file.is_empty() && !video_id.is_empty() {
+        if let Some(path) = paths::find_media(&state.paths, &video_id, true) {
+            file = path.to_string_lossy().to_string();
+        }
+    }
     if !file.is_empty() {
-        if let Some(local) = downloads::read_local_lyrics(std::path::Path::new(file)) {
+        if let Some(local) = downloads::read_local_lyrics(std::path::Path::new(&file)) {
             return local;
         }
     }
-    let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
-    let artist = args.get("artist").and_then(|v| v.as_str()).unwrap_or("");
-    let duration = args.get("duration").and_then(|v| v.as_str()).unwrap_or("");
-    youtube::lyrics_for(&state.http, title, artist, duration).await
+    let lyrics = youtube::lyrics_for(&state.http, &title, &artist, &album, &duration, &video_id).await;
+    // Keep a sidecar so the next play, with no network, still has the words.
+    // Skip the save until we know the song's length, or a loose match gets frozen on disk.
+    if !file.is_empty() && !duration.is_empty() && lyrics.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        downloads::write_lyrics(std::path::Path::new(&file), &lyrics);
+    }
+    lyrics
+}
+
+fn arg_text(args: &Value, key: &str) -> String {
+    match args.get(key) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.as_i64().map(|i| i.to_string()).or_else(|| n.as_f64().map(|f| format!("{}", f.round() as i64))).unwrap_or_default(),
+        _ => String::new(),
+    }
 }
 
 #[tauri::command]
 pub async fn yt_audio_stream(app: AppHandle, videoId: String, opts: Option<Value>) -> Value {
     let state = crate::state::AppState::global();
-    let _ = opts;
-    stream::audio_only(&state, &app, &videoId).await
+    let fresh = opts.as_ref().and_then(|v| v.get("fresh")).and_then(|v| v.as_bool()).unwrap_or(false);
+    stream::audio_only(&state, &app, &videoId, fresh).await
 }
 
 #[tauri::command]
@@ -718,7 +783,7 @@ pub fn smart_dl_cancel(dlId: String) -> bool {
 
 #[tauri::command]
 pub async fn yt_auth_status(app: AppHandle) -> Value {
-    auth::status_value(&app)
+    auth::refresh_account(&app).await
 }
 
 #[tauri::command]
@@ -748,9 +813,9 @@ pub async fn yt_auth_home_page(app: AppHandle, args: Option<Value>) -> Value {
     let args = args.unwrap_or(json!({}));
     let continuation = args.get("continuation").and_then(|v| v.as_str()).unwrap_or("");
     let body = if continuation.is_empty() {
-        json!({ "context": { "client": { "clientName": "WEB", "clientVersion": "2.20231219.04.00", "hl": "en", "gl": "US" } }, "browseId": "FEwhat_to_watch" })
+        json!({ "context": { "client": { "clientName": "WEB", "clientVersion": "2.20261116.00.00", "hl": "en", "gl": "US" } }, "browseId": "FEwhat_to_watch" })
     } else {
-        json!({ "context": { "client": { "clientName": "WEB", "clientVersion": "2.20231219.04.00", "hl": "en", "gl": "US" } }, "continuation": continuation })
+        json!({ "context": { "client": { "clientName": "WEB", "clientVersion": "2.20261116.00.00", "hl": "en", "gl": "US" } }, "continuation": continuation })
     };
     match auth::authed_post(&app, &state, "session", "browse", &body, "https://www.youtube.com").await {
         Ok(data) => {
@@ -775,20 +840,139 @@ pub async fn yt_auth_subscriptions(app: AppHandle) -> Value {
     if !auth::status_value(&app).get("signedIn").and_then(|v| v.as_bool()).unwrap_or(false) {
         return json!({ "ok": false, "subscriptions": [] });
     }
-    let body = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": "2.20231219.04.00", "hl": "en", "gl": "US" } }, "browseId": "FEchannels" });
-    match auth::authed_post(&app, &state, "session", "browse", &body, "https://www.youtube.com").await {
-        Ok(data) => {
-            let mut names = Vec::new();
-            youtube::walk(&data, &mut |v| {
-                if let Some(ch) = v.get("channelRenderer") {
-                    let name = youtube::text_of(ch.get("title"));
-                    if !name.is_empty() && !names.contains(&name) { names.push(name); }
+    // The current site, the client this page used to answer, then the phone
+    // site. Each one names the channel row differently.
+    let clients = [
+        ("WEB", "2.20261116.00.00"),
+        ("WEB", "2.20231219.04.00"),
+        ("MWEB", "2.20241126.01.00"),
+    ];
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut last_error = String::new();
+    for (name, version) in clients {
+        match browse_channels(&app, &state, name, version).await {
+            Ok(page) => {
+                collect_channels(&page, &mut found);
+                let mut token = list_continuation(&page);
+                for _ in 0..6 {
+                    let Some(next) = token.take() else { break };
+                    let body = json!({
+                        "context": { "client": { "clientName": name, "clientVersion": version, "hl": "en", "gl": "US" } },
+                        "continuation": next
+                    });
+                    let Ok(more) = auth::authed_post(&app, &state, "session", "browse", &body, "https://www.youtube.com").await else { break };
+                    let before = found.len();
+                    collect_channels(&more, &mut found);
+                    if found.len() == before { break; }
+                    token = list_continuation(&more);
                 }
-            });
-            json!({ "ok": true, "subscriptions": names, "channelAvatars": {} })
+                if !found.is_empty() { break; }
+            }
+            Err(e) => last_error = e,
         }
-        Err(e) => json!({ "ok": false, "reason": e, "subscriptions": [] }),
     }
+    if found.is_empty() {
+        let body = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": "2.20231219.04.00", "hl": "en", "gl": "US" } } });
+        if let Ok(guide) = auth::authed_post(&app, &state, "session", "guide", &body, "https://www.youtube.com").await {
+            collect_channels(&guide, &mut found);
+        }
+    }
+    if found.is_empty() {
+        return json!({ "ok": false, "reason": if last_error.is_empty() { "no channels".to_string() } else { last_error }, "subscriptions": [] });
+    }
+    remember_subscriptions(&state, &found);
+    let names: Vec<String> = found.iter().map(|(name, _)| name.clone()).collect();
+    let mut avatars = serde_json::Map::new();
+    for (name, avatar) in &found {
+        if !avatar.is_empty() {
+            avatars.insert(name.to_lowercase(), json!(avatar));
+        }
+    }
+    json!({ "ok": true, "subscriptions": names, "channelAvatars": avatars })
+}
+
+async fn browse_channels(app: &AppHandle, state: &AppState, name: &str, version: &str) -> Result<Value, String> {
+    let body = json!({
+        "context": { "client": { "clientName": name, "clientVersion": version, "hl": "en", "gl": "US" } },
+        "browseId": "FEchannels"
+    });
+    auth::authed_post(app, state, "session", "browse", &body, "https://www.youtube.com").await
+}
+
+fn collect_channels(data: &Value, into: &mut Vec<(String, String)>) {
+    youtube::walk(data, &mut |v| {
+        let ch = v.get("channelRenderer")
+            .or_else(|| v.get("gridChannelRenderer"))
+            .or_else(|| v.get("channelListItemRenderer"));
+        if let Some(ch) = ch {
+            push_channel(into, &youtube::text_of(ch.get("title")), channel_avatar(ch));
+            return;
+        }
+        if let Some(entry) = v.get("guideEntryRenderer") {
+            let id = entry.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(|s| s.as_str()).unwrap_or("");
+            if id.starts_with("UC") {
+                let name = youtube::text_of(entry.get("formattedTitle").or_else(|| entry.get("title")));
+                let avatar = channel_avatar(entry);
+                push_channel(into, &name, avatar);
+            }
+        }
+    });
+}
+
+fn push_channel(into: &mut Vec<(String, String)>, name: &str, avatar: String) {
+    let name = name.trim();
+    if name.is_empty() || into.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        return;
+    }
+    into.push((name.to_string(), avatar));
+}
+
+fn channel_avatar(ch: &Value) -> String {
+    ch.pointer("/thumbnail/thumbnails")
+        .or_else(|| ch.pointer("/thumbnail"))
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.iter().rev().find_map(|t| t.get("url").and_then(|u| u.as_str())))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn list_continuation(data: &Value) -> Option<String> {
+    let mut token = None;
+    youtube::walk(data, &mut |v| {
+        if v.get("continuationItemRenderer").is_none() {
+            return;
+        }
+        if let Some(t) = v.pointer("/continuationEndpoint/continuationCommand/token").and_then(|x| x.as_str()) {
+            if !t.is_empty() {
+                token = Some(t.to_string());
+            }
+        }
+    });
+    token
+}
+
+fn remember_subscriptions(state: &AppState, found: &[(String, String)]) {
+    if let Ok(mut prefs) = state.prefs.lock() {
+        let list = prefs.as_object_mut().and_then(|o| o.entry("subscriptions").or_insert(json!([])).as_array_mut());
+        if let Some(list) = list {
+            for (name, _) in found {
+                if !list.iter().any(|v| v.as_str().unwrap_or("").eq_ignore_ascii_case(name)) {
+                    list.push(json!(name));
+                }
+            }
+        }
+        if let Some(obj) = prefs.as_object_mut() {
+            let avatars = obj.entry("channelAvatars").or_insert(json!({}));
+            if let Some(map) = avatars.as_object_mut() {
+                for (name, avatar) in found {
+                    if !avatar.is_empty() {
+                        map.insert(name.to_lowercase(), json!(avatar));
+                    }
+                }
+            }
+        }
+    }
+    save_prefs(state);
 }
 
 #[allow(dead_code)]

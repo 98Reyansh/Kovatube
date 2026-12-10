@@ -50,6 +50,7 @@ export function QueueProvider({ children }) {
   if (!audioRef.current && typeof Audio !== 'undefined') {
     audioRef.current = new Audio()
     audioRef.current.preload = 'auto'
+    audioRef.current.crossOrigin = 'anonymous'
   }
 
   const stored = useRef(readStored()).current
@@ -369,7 +370,9 @@ export function QueueProvider({ children }) {
       if (audio.ended || (dur && audio.currentTime >= dur - 0.25)) return
       audio.play().catch(() => recoverAudio('paused'))
     }
-    const onWaiting = () => setLoading(true)
+    const onWaiting = () => {
+      if ((audio.currentTime || 0) < 0.3) setLoading(true)
+    }
     const onCanPlay = () => setLoading(false)
     const onEnded = () => {
       setWantPlay(false)

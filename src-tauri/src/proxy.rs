@@ -1,6 +1,6 @@
 use crate::paths::{self, Paths};
 use crate::youtube::UA;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
@@ -75,33 +75,174 @@ pub fn proxied(port: u16, url: &str) -> String {
     format!("http://127.0.0.1:{port}/media?u={}", urlencoding::encode(url))
 }
 
+const MEDIA_CHUNK: u64 = 1024 * 1024;
+
 async fn media(State(st): State<ProxyState>, Query(q): Query<MediaQuery>, headers: HeaderMap) -> Response {
     if !(q.u.starts_with("https://") || q.u.starts_with("http://")) {
         return Response::builder().status(StatusCode::BAD_REQUEST).body(Body::from("bad url")).unwrap();
     }
-    let mut req = st
-        .client
-        .get(&q.u)
+    let raw_range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    let (start, end) = client_span(raw_range.as_deref());
+    // A short seek is one fast request. An open or whole-file request is pulled
+    // a megabyte at a time: one long download is throttled and the song stalls.
+    if let Some(end) = end {
+        if end >= start && end - start + 1 <= MEDIA_CHUNK * 2 {
+            return forward_range(&st.client, &q.u, &format!("bytes={start}-{end}")).await;
+        }
+    }
+    stream_in_chunks(&st.client, &q.u, start, end, raw_range.is_some()).await
+}
+
+fn client_span(range: Option<&str>) -> (u64, Option<u64>) {
+    let Some(range) = range else { return (0, None) };
+    let Some(spec) = range.trim().strip_prefix("bytes=") else { return (0, None) };
+    let spec = spec.split(',').next().unwrap_or(spec).trim();
+    let Some((start, end)) = spec.split_once('-') else { return (0, None) };
+    if start.is_empty() {
+        return (0, None);
+    }
+    let start = start.parse().unwrap_or(0);
+    let end = if end.is_empty() { None } else { end.parse().ok() };
+    (start, end)
+}
+
+fn content_range_total(value: &axum::http::HeaderValue) -> Option<u64> {
+    let text = value.to_str().ok()?;
+    let total = text.rsplit('/').next()?.trim();
+    if total == "*" { None } else { total.parse().ok() }
+}
+
+fn upstream_get(client: &reqwest::Client, url: &str, range: &str) -> reqwest::RequestBuilder {
+    client
+        .get(url)
         .header("User-Agent", UA)
         .header("Referer", "https://www.youtube.com/")
-        .header("Origin", "https://www.youtube.com");
-    if let Some(range) = headers.get(header::RANGE) {
-        req = req.header(header::RANGE, range);
-    }
-    let upstream = match req.send().await {
+        .header("Origin", "https://www.youtube.com")
+        .header(header::RANGE, range)
+        .timeout(std::time::Duration::from_secs(60))
+}
+
+async fn forward_range(client: &reqwest::Client, url: &str, range: &str) -> Response {
+    let upstream = match upstream_get(client, url, range).send().await {
         Ok(r) => r,
         Err(e) => return Response::builder().status(StatusCode::BAD_GATEWAY).body(Body::from(e.to_string())).unwrap(),
     };
     let status = upstream.status();
     let mut builder = Response::builder().status(status);
+    let mut ranged = false;
     for name in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ACCEPT_RANGES] {
         if let Some(v) = upstream.headers().get(&name) {
+            if name == header::ACCEPT_RANGES { ranged = true; }
             builder = builder.header(name, v.clone());
         }
     }
     builder = builder
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Length, Content-Range, Accept-Ranges, Content-Type");
+    if !ranged {
+        builder = builder.header(header::ACCEPT_RANGES, "bytes");
+    }
+    let stream = upstream.bytes_stream().map(|r| r.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e)));
+    builder.body(Body::from_stream(stream)).unwrap()
+}
+
+async fn stream_in_chunks(client: &reqwest::Client, url: &str, start: u64, want_end: Option<u64>, client_asked: bool) -> Response {
+    let first_end = want_end.unwrap_or(u64::MAX).min(start.saturating_add(MEDIA_CHUNK - 1));
+    let first = match upstream_get(client, url, &format!("bytes={start}-{first_end}")).send().await {
+        Ok(r) => r,
+        Err(e) => return Response::builder().status(StatusCode::BAD_GATEWAY).body(Body::from(e.to_string())).unwrap(),
+    };
+    if !first.status().is_success() {
+        return Response::builder().status(first.status()).body(Body::empty()).unwrap();
+    }
+    // The host ignored the range and sent the whole file. Pass that through.
+    if first.status() == StatusCode::OK {
+        return passthrough(first);
+    }
+    let total = first.headers().get(header::CONTENT_RANGE).and_then(content_range_total);
+    let ctype = first.headers().get(header::CONTENT_TYPE).cloned();
+    let first_bytes = match first.bytes().await {
+        Ok(b) if !b.is_empty() => b,
+        _ => return Response::builder().status(StatusCode::BAD_GATEWAY).body(Body::empty()).unwrap(),
+    };
+    let file_end = total.map(|t| t.saturating_sub(1));
+    let end = match (want_end, file_end) {
+        (Some(w), Some(f)) => Some(w.min(f)),
+        (Some(w), None) => Some(w),
+        (None, Some(f)) => Some(f),
+        (None, None) => None,
+    };
+    if end.is_some_and(|end| end < start) {
+        return Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE).body(Body::empty()).unwrap();
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
+    let first_len = first_bytes.len() as u64;
+    if tx.try_send(Ok(first_bytes)).is_err() {
+        return Response::builder().status(StatusCode::BAD_GATEWAY).body(Body::empty()).unwrap();
+    }
+    let client = client.clone();
+    let url = url.to_string();
+    tokio::spawn(async move {
+        let mut cursor = start + first_len;
+        loop {
+            if end.is_some_and(|end| cursor > end) {
+                break;
+            }
+            let ask = end.map(|end| end.min(cursor + MEDIA_CHUNK - 1)).unwrap_or(cursor + MEDIA_CHUNK - 1);
+            let resp = match upstream_get(&client, &url, &format!("bytes={cursor}-{ask}")).send().await {
+                Ok(r) if r.status().is_success() => r,
+                _ => break,
+            };
+            let bytes = match resp.bytes().await {
+                Ok(b) if !b.is_empty() => b,
+                _ => break,
+            };
+            let n = bytes.len() as u64;
+            let asked = ask - cursor + 1;
+            if tx.send(Ok(bytes)).await.is_err() {
+                break;
+            }
+            cursor += n;
+            if n < asked {
+                break;
+            }
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|chunk| (chunk, rx))
+    });
+    let status = if client_asked { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Length, Content-Range, Accept-Ranges, Content-Type");
+    if let Some(end) = end {
+        builder = builder.header(header::CONTENT_LENGTH, end - start + 1);
+        if client_asked {
+            if let Some(total) = total {
+                builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"));
+            }
+        }
+    }
+    if let Some(ctype) = ctype {
+        builder = builder.header(header::CONTENT_TYPE, ctype);
+    }
+    builder.body(Body::from_stream(stream)).unwrap()
+}
+
+fn passthrough(upstream: reqwest::Response) -> Response {
+    let status = upstream.status();
+    let mut builder = Response::builder().status(status);
+    for name in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::ACCEPT_RANGES] {
+        if let Some(v) = upstream.headers().get(&name) {
+            builder = builder.header(name, v.clone());
+        }
+    }
+    builder = builder
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Length, Accept-Ranges, Content-Type");
     let stream = upstream.bytes_stream().map(|r| r.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e)));
     builder.body(Body::from_stream(stream)).unwrap()
 }
@@ -210,12 +351,16 @@ pub fn file_response(path: &std::path::Path, range: Option<&str>) -> Response {
     let Some((status, bytes, content_range, _total)) = paths::read_range(path, range) else {
         return Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap();
     };
+    let mime = paths::mime_for(path);
     let mut builder = Response::builder()
         .status(status)
-        .header(header::CONTENT_TYPE, paths::mime_for(path))
+        .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CONTENT_LENGTH, bytes.len());
+    if mime == "application/vnd.apple.mpegurl" {
+        builder = builder.header(header::CACHE_CONTROL, "no-store");
+    }
     if let Some(cr) = content_range {
         builder = builder.header(header::CONTENT_RANGE, cr);
     }

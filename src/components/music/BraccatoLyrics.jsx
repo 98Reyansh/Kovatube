@@ -119,7 +119,9 @@ export default function BraccatoLyrics({ ttml, lines, durationMs, offset, audio,
         <braccato-lyrics ref={ref} />
       </div>
       {footer ? (
-        <p className="shrink-0 pt-2 text-center text-[10px] uppercase tracking-[0.16em] text-white/40">{footer}</p>
+        <p className="shrink-0 pt-2 text-center text-[10px] uppercase tracking-[0.16em] text-white/40">
+          {footer.includes('lrc.red') ? <a href="https://lrc.red" target="_blank" rel="noreferrer" className="underline">{footer}</a> : footer}
+        </p>
       ) : null}
     </div>
   )

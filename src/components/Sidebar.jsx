@@ -24,15 +24,18 @@ function NavRow({ to, active, onClick, icon, label, count }) {
       to={to}
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
+      aria-label={label}
+      title={label}
       className={`side-link ${active ? 'side-link-active' : ''}`}
     >
       {icon}
-      <span className="flex-1 text-left">{label}</span>
+      <span className="side-label flex-1 text-left">{label}</span>
       {count > 0 && (
-        <span className="min-w-5 h-5 px-1.5 rounded-full bg-yt-red text-white text-[11px] font-medium grid place-items-center">
+        <span className="side-count min-w-5 h-5 px-1.5 rounded-full bg-yt-red text-white text-[11px] font-medium grid place-items-center">
           {count > 99 ? '99+' : count}
         </span>
       )}
+      {count > 0 && <span className="side-dot" aria-hidden />}
     </Link>
   )
 }
@@ -62,10 +65,12 @@ export default function Sidebar() {
   const home = () => clearSearch()
   const path = location.pathname
   const top = settings.navPosition === 'top'
+  const collapsed = !top && settings.sidebarCollapsed === true
+  const toggleSidebar = () => updateSetting('sidebarCollapsed', !collapsed)
 
   const links = (
     <>
-      {!top && <div className="px-3 pb-2 text-[11px] font-medium tracking-[0.14em] uppercase text-gray-400 dark:text-zinc-500">Library</div>}
+      {!top && <div className="side-section px-3 pb-2 text-[11px] font-medium tracking-[0.14em] uppercase text-gray-400 dark:text-zinc-500">Library</div>}
       <NavRow to="/" active={path === '/'} onClick={home} label="For You" icon={<Icon d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z" />} />
       <NavRow to="/shorts" active={path === '/shorts'} label="Shorts" icon={<Icon d="M8 4h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm3 4v8l5-4-5-4z" />} />
       <NavRow to="/music" active={path.startsWith('/music')} label="Music" icon={<Icon d="M9 18V6l10-2v12M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zm10-2a3 3 0 1 1-3-3 3 3 0 0 1 3 3z" />} />
@@ -79,7 +84,7 @@ export default function Sidebar() {
   )
 
   const accountMenu = (
-    <div className={`relative ${top ? '' : 'border-t border-black/[0.06] dark:border-white/[0.08] p-3'}`} ref={accountRef}>
+    <div className={`side-account relative ${top ? '' : 'border-t border-black/[0.06] dark:border-white/[0.08] p-3'}`} ref={accountRef}>
       {signedIn ? (
         <button
           onClick={() => setAccountOpen((o) => !o)}
@@ -94,7 +99,7 @@ export default function Sidebar() {
             </span>
           )}
           {!top && (
-            <span className="min-w-0">
+            <span className="side-account-text min-w-0">
               <span className="block truncate text-sm font-medium">{profile?.name || 'Signed in'}</span>
               <span className="block truncate text-xs text-gray-500 dark:text-zinc-500">{profile?.handle || 'Google account'}</span>
             </span>
@@ -104,17 +109,18 @@ export default function Sidebar() {
         <button
           onClick={signIn}
           disabled={signingIn}
+          aria-label={signingIn ? 'Signing in' : 'Sign in'}
           className={`flex items-center gap-3 rounded-xl px-2 py-2 text-sm text-gray-600 dark:text-zinc-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] disabled:opacity-50 ${top ? 'shrink-0 whitespace-nowrap' : 'w-full'}`}
         >
           <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden>
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3" />
           </svg>
-          {signingIn ? 'Signing in…' : 'Sign in'}
+          <span className="side-label">{signingIn ? 'Signing in…' : 'Sign in'}</span>
         </button>
       )}
 
       {accountOpen && signedIn && (
-        <div className={`absolute z-50 glass-menu rounded-2xl py-1 pop-in max-h-[70vh] overflow-auto ${top ? 'right-0 top-full mt-2 w-56' : 'left-3 right-3 bottom-full mb-2'}`}>
+        <div className={`absolute z-50 glass-menu rounded-2xl py-1 pop-in max-h-[70vh] overflow-auto ${top ? 'right-0 top-full mt-2 w-56' : collapsed ? 'left-full bottom-0 ml-2 w-56' : 'left-3 right-3 bottom-full mb-2'}`}>
           <MenuLink to="/saved" onClick={() => setAccountOpen(false)} label="Saved videos" count={savedVideos.length} />
           <MenuLink to="/watch-later" onClick={() => setAccountOpen(false)} label="Watch later" count={watchLater.length} />
           <MenuLink to="/settings" onClick={() => setAccountOpen(false)} label="Settings" />
@@ -174,17 +180,29 @@ export default function Sidebar() {
 
   return (
     <aside className="app-sidebar">
-      <Link to="/" onClick={home} className="flex items-center gap-3 px-4 py-4 border-b border-black/[0.06] dark:border-white/[0.08]">
-        <span className="grid w-9 h-9 place-items-center rounded-xl bg-yt-red text-white">
+      <div className="side-brand flex items-center gap-3 px-4 py-4 border-b border-black/[0.06] dark:border-white/[0.08]">
+        <Link to="/" onClick={home} className="grid w-9 h-9 shrink-0 place-items-center rounded-xl bg-yt-red text-white" aria-label="Kovatube">
           <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
             <path d="M9 7v10l8-5z" />
           </svg>
-        </span>
-        <span>
+        </Link>
+        <span className="side-brand-text min-w-0">
           <span className="block text-sm font-semibold tracking-tight">Kovatube</span>
           <span className="block text-xs text-gray-500 dark:text-zinc-500">Desktop</span>
         </span>
-      </Link>
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg text-gray-500 hover:bg-black/[0.04] dark:text-zinc-400 dark:hover:bg-white/[0.05] ${collapsed ? '' : 'ml-auto'}`}
+        >
+          <svg className="w-[18px] h-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden>
+            <rect x="3.5" y="4.5" width="17" height="15" rx="2" strokeWidth="1.75" />
+            <path d="M9 4.5v15" strokeWidth="1.75" />
+          </svg>
+        </button>
+      </div>
 
       <nav className="flex-1 overflow-auto p-3 flex flex-col gap-1" aria-label="Main navigation">
         {links}

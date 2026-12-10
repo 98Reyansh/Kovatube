@@ -299,7 +299,15 @@ export default function Music() {
           )}
           {library?.signedIn && (
             <>
-              {library.items?.length > 0 && (
+              {library.shelves?.length > 0 && library.shelves.map((shelf, s) => (
+                <section className="mb-7" key={(shelf.title || 'shelf') + '-' + s}>
+                  {shelf.title && <h2 className="text-lg font-semibold mb-2">{shelf.title}</h2>}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                    {(shelf.items || []).map((item, i) => <div key={(item.browseId || item.id || i) + '-' + i} className="stagger-item"><MusicCard item={item} /></div>)}
+                  </div>
+                </section>
+              ))}
+              {(!library.shelves || !library.shelves.length) && library.items?.length > 0 && (
                 <section className="mb-7">
                   <h2 className="text-lg font-semibold mb-2">Your Library</h2>
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
@@ -307,7 +315,7 @@ export default function Music() {
                   </div>
                 </section>
               )}
-              {(!library.items || !library.items.length) && (
+              {(!library.items || !library.items.length) && (!library.shelves || !library.shelves.length) && (
                 <p className="text-sm text-gray-500">Nothing in your library yet.</p>
               )}
             </>

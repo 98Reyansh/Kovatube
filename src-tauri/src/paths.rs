@@ -157,7 +157,7 @@ pub fn is_video(path: &Path) -> bool {
 }
 
 pub fn is_sidecar(path: &Path) -> bool {
-    matches!(ext_lower(path).as_str(), "lrc" | "txt" | "part" | "ytdl" | "json")
+    matches!(ext_lower(path).as_str(), "lrc" | "txt" | "ttml" | "part" | "ytdl" | "json")
 }
 
 pub fn find_media_in(dir: &Path, video_id: &str, prefer_audio: bool) -> Option<PathBuf> {

@@ -23,6 +23,64 @@ function coverWashStyle(wash) {
   }
 }
 
+function parseRgb(value) {
+  const match = String(value || '').match(/(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/)
+  if (!match) return null
+  return [Number(match[1]), Number(match[2]), Number(match[3])]
+}
+
+// The palette's "top" is already the cover color at half strength. Lift it
+// back toward the real hue for a soft edge glow and a readable progress line.
+function songBarVars(wash) {
+  const rgb = parseRgb(wash && wash.top)
+  if (!rgb) return undefined
+  const vivid = rgb.map((n) => Math.min(255, Math.round(n * 2)))
+  const line = vivid.map((n) => Math.round(n * 0.38 + 255 * 0.62))
+  return {
+    '--song': vivid.join(' '),
+    '--song-line': line.join(' '),
+  }
+}
+
+function trackCover(track) {
+  if (!track) return ''
+  const thumb = track.thumbnail || ''
+  if (thumb.startsWith('ytfile://') || thumb.startsWith('data:')) return thumb
+  const id = track.videoId && /^[A-Za-z0-9_-]{11}$/.test(track.videoId) ? track.videoId : ''
+  // Saved songs use the cover stored beside the library. That file is what
+  // the shader and the wash read when the network is down.
+  if (id && (track.filePath || track.localUrl)) return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
+  if (thumb) return thumb
+  if (id) return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
+  return ''
+}
+
+function useCoverSrc(src) {
+  const [shown, setShown] = useState('')
+  useEffect(() => {
+    if (!src) { setShown(''); return undefined }
+    let alive = true
+    setShown('')
+    if (src.startsWith('data:')) { setShown(src); return () => { alive = false } }
+    if (!window.electronAPI?.coverImage) { setShown(src); return () => { alive = false } }
+    Promise.resolve(window.electronAPI.coverImage(src))
+      .then((data) => { if (alive) setShown(data || '') })
+      .catch(() => { if (alive) setShown('') })
+    return () => { alive = false }
+  }, [src])
+  return shown
+}
+
+function SongWash({ src }) {
+  const shown = useCoverSrc(src)
+  if (!shown) return null
+  return (
+    <span className="song-wash" aria-hidden="true">
+      <img src={shown} alt="" />
+    </span>
+  )
+}
+
 function fmt(t) {
   if (!t || !isFinite(t)) return '0:00'
   const m = Math.floor(t / 60)
@@ -43,11 +101,18 @@ const Icon = {
   chevron: <path d="M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z" />,
 }
 
+function StillCover({ src, className }) {
+  const shown = useCoverSrc(src)
+  if (!shown) return <div className={`${className || ''} bg-white/10`} />
+  return <img src={shown} alt="" className={className} />
+}
+
 function CoverArt({ src, className = '' }) {
+  const shown = useCoverSrc(src)
   return (
     <span className={`group/cover relative block shrink-0 overflow-hidden ${className}`}>
-      {src ? (
-        <img src={src} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+      {shown ? (
+        <img src={shown} alt="" className="h-full w-full object-cover" />
       ) : (
         <span className="block h-full w-full bg-black/10 dark:bg-white/10" />
       )}
@@ -84,6 +149,13 @@ function Btn({ name, children, onClick, active, label, className = '', tone = 'd
 // because the playhead itself is sampled every animation frame.
 const LINE_LEAD = 0.06
 const WORD_LEAD = 0.02
+
+function LyricCredit({ footer, className }) {
+  if (footer.includes('lrc.red')) {
+    return <p className={className}><a href="https://lrc.red" target="_blank" rel="noreferrer" className="underline">{footer}</a></p>
+  }
+  return <p className={className}>{footer}</p>
+}
 
 // Timed-lyrics view. Highlights the line matching the playhead and keeps it
 // centred. Falls back to plain (untimed) text when no timing is available.
@@ -230,7 +302,7 @@ function LyricsView({ synced, plain, footer, currentTime, getTime, offset = 0, a
             </p>
           )
         })}
-        {footer && <p className={`mt-3 text-xs ${ambient ? 'text-white/40' : 'text-gray-400 dark:text-gray-500'}`}>{footer}</p>}
+        {footer && <LyricCredit footer={footer} className={`mt-3 text-xs ${ambient ? 'text-white/40' : 'text-gray-400 dark:text-gray-500'}`} />}
       </div>
     )
   }
@@ -238,7 +310,7 @@ function LyricsView({ synced, plain, footer, currentTime, getTime, offset = 0, a
   return (
     <div ref={boxRef} className={boxCls}>
       <p className={`whitespace-pre-line ${ambient ? 'text-base sm:text-lg leading-relaxed text-white/85' : 'text-sm leading-relaxed text-gray-700 dark:text-gray-200'}`}>{plain}</p>
-      {footer && <p className={`mt-3 text-xs ${ambient ? 'text-white/40' : 'text-gray-400 dark:text-gray-500'}`}>{footer}</p>}
+      {footer && <LyricCredit footer={footer} className={`mt-3 text-xs ${ambient ? 'text-white/40' : 'text-gray-400 dark:text-gray-500'}`} />}
     </div>
   )
 }
@@ -379,7 +451,7 @@ function FullPlayer({
   current, source, playing, loading,
   currentTime, duration, volume, shuffle, repeat,
   toggle, next, prev, seek, setVolume, setShuffle, cycleRepeat,
-  view, setView, onClose, onAmbient,
+  view, setView, onClose, onAmbient, cover,
   showLyrics, hasSynced, getTime, lyricOffset, setLyricOffset,
   lyricMotion, setLyricMotion, motionOff,
   apple, liked, onLike, onDownload, wash,
@@ -387,12 +459,12 @@ function FullPlayer({
 }) {
   const pct = duration ? (currentTime / duration) * 100 : 0
   const tabCls = (on) => `px-3.5 py-1 rounded-full text-xs font-medium transition-colors ${on ? 'bg-white text-gray-900 shadow-sm' : 'text-white/70 hover:text-white hover:bg-white/10'}`
+  const artSrc = useCoverSrc(cover)
   const artBlock = view === 'art' ? (
-    current.thumbnail ? (
+    artSrc ? (
       <img
-        src={current.thumbnail}
+        src={artSrc}
         alt=""
-        referrerPolicy="no-referrer"
         className={`object-cover shadow-2xl transition-transform duration-700 ease-out ${playing ? 'scale-100' : 'scale-95 opacity-90'} ${apple ? 'w-[min(72vw,440px)] aspect-square rounded-2xl' : 'rounded-2xl w-44 h-44 sm:w-64 sm:h-64 md:w-80 md:h-80'}`}
       />
     ) : (
@@ -443,8 +515,8 @@ function FullPlayer({
 
   if (apple) {
     return (
-      <div className="np-apple fixed inset-0 z-[60] flex flex-col overflow-hidden animate-fade-in text-white" style={coverWashStyle(wash)}>
-        <PlayerBackdrop thumbnail={current.thumbnail} wash={wash} shader={shader} audio={audio} playing={playing} blur={false} />
+      <div className="player-stage np-apple fixed inset-0 z-[60] flex flex-col overflow-hidden bg-black animate-fade-in text-white" style={coverWashStyle(wash)}>
+        <PlayerBackdrop thumbnail={cover} wash={wash} shader={shader} audio={audio} playing={playing} blur={false} solid />
         <div className="relative z-10 flex items-center px-4 sm:px-6 pt-4 pb-2">
           <button onClick={onClose} aria-label="Close full screen player" title="Close (Esc)" className="w-10 h-10 rounded-full flex items-center justify-center text-white/80 hover:bg-white/10">
             <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2"><path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" /></svg>
@@ -515,8 +587,8 @@ function FullPlayer({
   }
 
   return (
-    <div className="fixed inset-0 z-[60] flex flex-col overflow-hidden animate-fade-in" style={coverWashStyle(wash)}>
-      <PlayerBackdrop thumbnail={current.thumbnail} wash={wash} shader={shader} audio={audio} playing={playing} blur />
+    <div className="player-stage fixed inset-0 z-[60] flex flex-col overflow-hidden bg-black animate-fade-in" style={coverWashStyle(wash)}>
+      <PlayerBackdrop thumbnail={cover} wash={wash} shader={shader} audio={audio} playing={playing} blur={false} solid />
 
       {/* Top bar */}
       <div className="relative z-10 flex items-center justify-between px-4 sm:px-6 py-3">
@@ -653,10 +725,13 @@ export default function MiniPlayer() {
 
   // Fetch lyrics on demand (when the Lyrics tab or ambient mode is open),
   // cached per track so flipping back and forth never refetches.
+  const localSong = !!(current && (current.filePath || current.localUrl))
   const lyricDur = Math.round(duration || 0)
   useEffect(() => {
     const id = trackKey
-    if ((view !== 'lyrics' && !ambient && !full) || !id) return
+    // A saved song can show its sidecar before the audio element reports a length.
+    // Streaming still waits for that length so the match lines up with the recording.
+    if ((view !== 'lyrics' && !ambient && !full) || !id || (!localSong && lyricDur < 1)) return
     const cacheId = `${id}|${lyricDur}`
     const cached = lyricsCache.current.get(cacheId)
     if (cached) { setLyrics(cached); return }
@@ -668,7 +743,7 @@ export default function MiniPlayer() {
       title: current && current.title,
       artist: current && current.artist,
       album: (current && current.album) || '',
-      duration: lyricDur,
+      duration: lyricDur >= 1 ? lyricDur : '',
     }))
       .then((r) => {
         const synced = (r && Array.isArray(r.synced) && r.synced.length) ? r.synced : null
@@ -691,17 +766,17 @@ export default function MiniPlayer() {
       .catch(() => { if (alive) setLyrics({ forId: id, loading: false, ok: false, reason: 'Could not load lyrics', footer: '' }) })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, ambient, full, trackKey, lyricDur])
+  }, [view, ambient, full, trackKey, lyricDur, localSong])
 
   useEffect(() => {
-    const url = current && current.thumbnail
+    const url = trackCover(current)
     if (!url || !window.electronAPI?.coverPalette) { setCoverWash(null); return }
     let alive = true
     window.electronAPI.coverPalette(url).then((palette) => {
       if (alive) setCoverWash(palette && palette.top ? palette : null)
     }).catch(() => { if (alive) setCoverWash(null) })
     return () => { alive = false }
-  }, [current && current.thumbnail])
+  }, [current && current.thumbnail, current && current.videoId, current && current.filePath, current && current.localUrl])
 
   // ── Global keyboard shortcuts ──────────────────────────────────────────
   // The same keys the video player uses (YouTube's set: Space, k, j, l,
@@ -764,7 +839,9 @@ export default function MiniPlayer() {
 
   if (!current) return null
 
+  const cover = trackCover(current)
   const pct = duration ? (currentTime / duration) * 100 : 0
+  const barTheme = songBarVars(coverWash)
   const cycleRepeat = () => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')
   const showLyrics = lyrics && lyrics.forId === trackKey ? lyrics : null
   const hasSynced = !!(showLyrics && showLyrics.ok && ((showLyrics.synced && showLyrics.synced.length) || showLyrics.ttml))
@@ -774,7 +851,7 @@ export default function MiniPlayer() {
       {/* Ambient mode: lyrics over an opaque cover shader. */}
       {ambient && (
         <div className="ambient-stage fixed inset-0 z-[70] flex flex-col overflow-hidden bg-black animate-fade-in">
-          <PlayerBackdrop thumbnail={current.thumbnail} wash={coverWash} shader={!!current.thumbnail} audio={audioEl} playing={playing} blur={false} solid />
+          <PlayerBackdrop thumbnail={cover} wash={coverWash} shader={!!cover} audio={audioEl} playing={playing} blur={false} solid />
 
           {/* Top bar */}
           <div className="relative z-10 flex items-center justify-between px-4 sm:px-6 py-3">
@@ -798,16 +875,10 @@ export default function MiniPlayer() {
           {/* Body: cover art + lyrics */}
           <div className="relative z-10 flex-1 min-h-0 flex flex-col md:flex-row items-center justify-center gap-6 md:gap-14 px-5 sm:px-8 md:px-16 pb-2 w-full max-w-6xl mx-auto">
             <div className="shrink-0 flex flex-col items-center gap-4">
-              {current.thumbnail ? (
-                <img
-                  src={current.thumbnail}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className={`ambient-img rounded-2xl object-cover shadow-2xl transition-transform duration-700 ease-out ${playing ? 'scale-100' : 'scale-95 opacity-90'} w-32 h-32 sm:w-48 sm:h-48 md:w-72 md:h-72`}
-                />
-              ) : (
-                <div className="w-32 h-32 sm:w-48 sm:h-48 md:w-72 md:h-72 rounded-2xl bg-white/10" />
-              )}
+              <StillCover
+                src={cover}
+                className={`ambient-img rounded-2xl object-cover shadow-2xl transition-transform duration-700 ease-out ${playing ? 'scale-100' : 'scale-95 opacity-90'} w-32 h-32 sm:w-48 sm:h-48 md:w-72 md:h-72`}
+              />
               <div className="text-center max-w-[16rem] md:max-w-[18rem]">
                 <p className="text-white font-semibold text-base md:text-lg truncate">{current.title}</p>
                 <p className="text-white/60 text-sm truncate">{current.artist || 'Unknown artist'}</p>
@@ -922,6 +993,7 @@ export default function MiniPlayer() {
           shader={shaderOn}
           audio={audioEl}
           onToggleShader={() => updateSetting('lyricShader', !shaderOn)}
+          cover={cover}
           onDownload={() => {
             const id = current && (current.videoId || current.id)
             if (!id) return
@@ -930,7 +1002,10 @@ export default function MiniPlayer() {
               quality: 'audio',
               format: 'mp3',
               title: current.title,
-              thumbnail: current.thumbnail,
+              artist: current.artist || '',
+              album: current.album || '',
+              duration: duration ? String(Math.round(duration)) : '',
+              thumbnail: cover || current.thumbnail,
               audio: true,
             })
           }}
@@ -938,7 +1013,8 @@ export default function MiniPlayer() {
       )}
 
       {settings.playerBar === 'full' ? (
-      <div className="miniplayer-full fixed bottom-0 left-0 right-0 z-40 flex h-16 items-center gap-3 px-3 animate-fade-in-up">
+      <div className={`miniplayer-full fixed bottom-0 left-0 right-0 z-40 flex h-16 items-center gap-3 overflow-hidden px-3 animate-fade-in-up ${barTheme ? 'miniplayer-themed' : ''}`} style={barTheme}>
+        <SongWash src={cover} />
         <div
           className="absolute top-0 left-0 right-0 h-1 cursor-pointer bg-black/5 dark:bg-white/5"
           onClick={(e) => {
@@ -946,7 +1022,7 @@ export default function MiniPlayer() {
             if (duration) seek(((e.clientX - rect.left) / rect.width) * duration)
           }}
         >
-          <div className={`h-full ${apple ? 'bg-white' : 'bg-yt-red'}`} style={{ width: `${pct}%` }} />
+          <div className={`song-progress h-full ${apple ? 'bg-white' : 'bg-yt-red'}`} style={{ width: `${pct}%` }} />
         </div>
         <button
           type="button"
@@ -955,7 +1031,7 @@ export default function MiniPlayer() {
           title="Full screen"
           className="shrink-0"
         >
-          <CoverArt src={current.thumbnail} className="h-11 w-11 rounded-lg" />
+          <CoverArt src={cover} className="h-11 w-11 rounded-lg" />
         </button>
         <div className="min-w-0 w-[28%] sm:w-[22%]">
           <p className="text-sm font-medium truncate">{current.title}</p>
@@ -1009,8 +1085,11 @@ export default function MiniPlayer() {
         </Btn>
       </div>
       ) : (
-      <div className={`fixed bottom-4 z-40 flex justify-center pointer-events-none animate-fade-in-up ${settings.navPosition === 'top' ? 'inset-x-0' : 'left-[248px] right-0'}`}>
-      <div className="miniplayer pointer-events-auto relative mx-4 flex h-14 w-full max-w-3xl items-center gap-1 rounded-full px-2">
+      <div className={`fixed bottom-4 z-40 flex justify-center pointer-events-none animate-fade-in-up right-0 ${settings.navPosition === 'top' ? 'inset-x-0' : ''}`} style={settings.navPosition === 'top' ? undefined : { left: 'var(--sidebar-w)', transition: 'left 220ms cubic-bezier(0.16, 1, 0.3, 1)' }}>
+      <div className="relative mx-4 w-full max-w-3xl">
+      {barTheme ? <span className="song-glow" style={barTheme} aria-hidden="true" /> : null}
+      <div className={`miniplayer pointer-events-auto relative z-[1] flex h-14 w-full items-center gap-1 overflow-hidden rounded-full px-2 ${barTheme ? 'miniplayer-themed' : ''}`} style={barTheme}>
+        <SongWash src={cover} />
 
         <div
           className="absolute bottom-0 left-8 right-8 h-3 cursor-pointer"
@@ -1021,7 +1100,7 @@ export default function MiniPlayer() {
           aria-hidden
         >
           <div className="absolute bottom-1.5 left-0 right-0 h-[3px] rounded-full bg-black/10 dark:bg-white/15">
-            <div className={`h-full rounded-full ${apple ? 'bg-white' : 'bg-yt-red'}`} style={{ width: `${pct}%` }} />
+            <div className={`song-progress h-full rounded-full ${apple ? 'bg-white' : 'bg-yt-red'}`} style={{ width: `${pct}%` }} />
           </div>
         </div>
 
@@ -1058,7 +1137,7 @@ export default function MiniPlayer() {
           title="Full screen"
           className="flex items-center gap-2.5 min-w-0 flex-1 px-2 text-left"
         >
-          <CoverArt src={current.thumbnail} className="h-9 w-9 rounded-md" />
+          <CoverArt src={cover} className="h-9 w-9 rounded-md" />
           <span className="min-w-0">
             <span className="block text-sm font-medium truncate">{current.title}</span>
             <span className="block text-xs text-gray-500 dark:text-gray-400 truncate">{current.artist || 'Unknown artist'}</span>
@@ -1083,6 +1162,7 @@ export default function MiniPlayer() {
             aria-label="Volume"
           />
         </div>
+      </div>
       </div>
       </div>
       )}

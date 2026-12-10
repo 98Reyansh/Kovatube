@@ -435,7 +435,7 @@ export default function Downloads() {
               </div>
             )}
             {videoCompletedDownloads.length > 0 ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-8">
                 {videoCompletedDownloads.map((dl, i) => (
                   <div key={dl.id} className="stagger-item hover-lift">
                     <CompletedDownloadTile download={dl} onPlayInApp={handlePlayInApp} />

@@ -263,6 +263,19 @@ export default function Settings() {
             </SettingRow>
 
             <SettingRow
+              title="Sidebar"
+              description="Collapse the left library to icons. The button at the top of the sidebar does the same thing."
+            >
+              <button
+                type="button"
+                onClick={() => updateSetting('sidebarCollapsed', !settings.sidebarCollapsed)}
+                className="px-3 py-2 rounded-lg bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 text-sm hover:border-yt-red/40"
+              >
+                {settings.sidebarCollapsed ? 'Collapsed' : 'Expanded'}
+              </button>
+            </SettingRow>
+
+            <SettingRow
               title="Navigation"
               description="Keep the library on the left, or move it to the top"
             >

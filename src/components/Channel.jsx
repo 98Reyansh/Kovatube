@@ -106,7 +106,7 @@ export default function Channel() {
       <div className="max-w-5xl mx-auto space-y-6">
         <div className="h-40 bg-gray-200 dark:bg-gray-800 rounded-xl animate-pulse" />
         <div className="h-8 bg-gray-200 dark:bg-gray-800 rounded w-64 animate-pulse" />
-        <div className="reveal-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+        <div className="reveal-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-8">
           {Array.from({ length: 8 }).map((_, i) => <SkeletonCard key={i} />)}
         </div>
       </div>
@@ -184,7 +184,7 @@ export default function Channel() {
           {channel.videos && <span className="text-sm text-gray-500 dark:text-gray-400">({channel.videos.length} loaded)</span>}
         </div>
         {channel.videos && channel.videos.length > 0 ? (
-          <div className="reveal-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+          <div className="reveal-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-8">
             {channel.videos.map((v) => (
               <VideoCard key={v.id} video={v} />
             ))}

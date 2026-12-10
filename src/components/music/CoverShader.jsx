@@ -9,16 +9,24 @@ function tapAudio(audio) {
   if (audioTap && audioTap.audio === audio) return audioTap.failed ? null : audioTap
   if (audioTap) return null
   try {
-    // captureStream leaves the song on the normal output. Routing the element
-    // itself through an AudioContext silences it whenever that context sleeps.
-    if (typeof audio.captureStream !== 'function') throw new Error('no captureStream')
-    const stream = audio.captureStream()
     const ctx = new AudioContext()
-    const source = ctx.createMediaStreamSource(stream)
     const analyser = ctx.createAnalyser()
     analyser.fftSize = 512
     analyser.smoothingTimeConstant = 0.8
-    source.connect(analyser)
+    const webkit = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium/.test(navigator.userAgent)
+    if (webkit) {
+      // WebKit's captureStream takes the song off the speakers. Pulling the
+      // element into a context and sending that context to the speakers keeps
+      // the song and lets the cover move with it.
+      const source = ctx.createMediaElementSource(audio)
+      source.connect(analyser)
+      analyser.connect(ctx.destination)
+    } else if (typeof audio.captureStream === 'function') {
+      const source = ctx.createMediaStreamSource(audio.captureStream())
+      source.connect(analyser)
+    } else {
+      throw new Error('no captureStream')
+    }
     const resume = () => { if (ctx.state === 'suspended') ctx.resume().catch(() => {}) }
     audio.addEventListener('play', resume)
     ctx.addEventListener('statechange', resume)
@@ -127,9 +135,10 @@ export default function CoverShader({ url, audio, playing }) {
 
     const fit = () => {
       const rect = canvas.getBoundingClientRect()
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
-      const w = Math.max(1, Math.round(rect.width * dpr))
-      const h = Math.max(1, Math.round(rect.height * dpr))
+      // The shader is a full-window blur, so a 1x buffer matches the 2x one
+      // on screen and skips the extra pixels.
+      const w = Math.max(1, Math.round(rect.width))
+      const h = Math.max(1, Math.round(rect.height))
       if (canvas.width === w && canvas.height === h) return
       canvas.width = w
       canvas.height = h

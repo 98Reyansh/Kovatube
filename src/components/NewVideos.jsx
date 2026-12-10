@@ -88,7 +88,7 @@ export default function NewVideos() {
       </div>
 
       {isLoading ? (
-        <div className="reveal-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+        <div className="reveal-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-8">
           {Array.from({ length: 8 }).map((_, i) => <SkeletonCard key={i} />)}
         </div>
       ) : isEmpty ? (
@@ -132,7 +132,7 @@ export default function NewVideos() {
                   <p className="text-sm text-gray-500 dark:text-gray-400">{group.videos.length} recent video{group.videos.length === 1 ? '' : 's'}</p>
                 </div>
               </div>
-              <div className="reveal-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
+              <div className="reveal-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-8">
                 {group.videos.map((video, i) => (
                   <div key={video.id} className="stagger-item hover-lift">
                     <VideoCard video={video} />

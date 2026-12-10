@@ -4,6 +4,7 @@ use crate::youtube::UA;
 use base64::Engine;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub async fn palette(state: &AppState, url: &str) -> Option<Value> {
     if !(url.starts_with("https://") || url.starts_with("ytfile://")) {
@@ -111,11 +112,141 @@ async fn source_bytes(state: &AppState, url: &str) -> Option<Vec<u8>> {
         }
         return None;
     }
-    let resp = state.http.get(url).header("User-Agent", UA).send().await.ok()?;
+    // A cover saved at download time answers the shader with no network,
+    // even when the player still asks for the public thumbnail URL.
+    if let Some(bytes) = read_cached_thumb(&state.paths, url) {
+        return Some(bytes);
+    }
+    let resp = state.http.get(url).timeout(Duration::from_secs(8)).header("User-Agent", UA).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    resp.bytes().await.ok().map(|b| b.to_vec())
+    let bytes = resp.bytes().await.ok().map(|b| b.to_vec())?;
+    if let Some(id) = video_id_from_cover_url(url) {
+        if looks_like_image(&bytes) {
+            let _ = write_thumb(&state.paths.thumbs.join(format!("{id}.jpg")), &bytes);
+        }
+    }
+    Some(bytes)
+}
+
+pub enum ThumbFetch {
+    Ready,
+    Offline,
+    Missing,
+}
+
+/// Keep one JPEG per song. Later offline playback reads this file for the
+/// shader, the color wash, and the cover image.
+pub async fn ensure_thumb(state: &AppState, video_id: &str, hint: &str) -> ThumbFetch {
+    if !is_video_id(video_id) {
+        return ThumbFetch::Missing;
+    }
+    let dest = state.paths.thumbs.join(format!("{video_id}.jpg"));
+    if dest.is_file() && std::fs::metadata(&dest).map(|m| m.len() > 32).unwrap_or(false) {
+        return ThumbFetch::Ready;
+    }
+    let mut urls = Vec::new();
+    if hint.starts_with("https://") {
+        urls.push(hint.to_string());
+    }
+    let fallback = format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg");
+    if !urls.iter().any(|url| url == &fallback) {
+        urls.push(fallback);
+    }
+    for url in urls {
+        match fetch_image(state, &url).await {
+            ImageFetch::Bytes(bytes) => {
+                if write_thumb(&dest, &bytes) {
+                    return ThumbFetch::Ready;
+                }
+            }
+            ImageFetch::Offline => return ThumbFetch::Offline,
+            ImageFetch::Miss => {}
+        }
+    }
+    ThumbFetch::Missing
+}
+
+pub async fn network_up(http: &reqwest::Client) -> bool {
+    http.get("https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg")
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+        .map(|resp| resp.status().is_success())
+        .unwrap_or(false)
+}
+
+enum ImageFetch {
+    Bytes(Vec<u8>),
+    Offline,
+    Miss,
+}
+
+async fn fetch_image(state: &AppState, url: &str) -> ImageFetch {
+    match state.http.get(url).timeout(Duration::from_secs(8)).header("User-Agent", UA).send().await {
+        Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+            Ok(bytes) if looks_like_image(&bytes) => ImageFetch::Bytes(bytes.to_vec()),
+            Ok(_) => ImageFetch::Miss,
+            Err(_) => ImageFetch::Offline,
+        },
+        Ok(_) => ImageFetch::Miss,
+        Err(_) => ImageFetch::Offline,
+    }
+}
+
+fn read_cached_thumb(paths: &Paths, url: &str) -> Option<Vec<u8>> {
+    let id = video_id_from_cover_url(url)?;
+    let path = paths.thumbs.join(format!("{id}.jpg"));
+    let bytes = std::fs::read(path).ok()?;
+    if looks_like_image(&bytes) { Some(bytes) } else { None }
+}
+
+pub fn video_id_from_cover_url(url: &str) -> Option<String> {
+    if let Some(path) = ytfile_path(url) {
+        let stem = path.file_stem()?.to_str()?;
+        if is_video_id(stem) {
+            return Some(stem.to_string());
+        }
+    }
+    for marker in ["/vi/", "/vi_webp/"] {
+        if let Some(rest) = url.split(marker).nth(1) {
+            let id = rest.split(['/', '?', '.']).next().unwrap_or("");
+            if is_video_id(id) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_video_id(id: &str) -> bool {
+    id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn looks_like_image(bytes: &[u8]) -> bool {
+    if bytes.len() < 32 {
+        return false;
+    }
+    (bytes[0] == 0xff && bytes[1] == 0xd8)
+        || (bytes.len() >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50)
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF")
+        || (bytes.len() >= 6 && &bytes[0..6] == b"GIF87a")
+        || (bytes.len() >= 6 && &bytes[0..6] == b"GIF89a")
+}
+
+fn write_thumb(dest: &Path, bytes: &[u8]) -> bool {
+    if !looks_like_image(bytes) {
+        return false;
+    }
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = dest.with_extension("jpg.part");
+    if std::fs::write(&tmp, bytes).is_err() {
+        return false;
+    }
+    std::fs::rename(&tmp, dest).is_ok()
 }
 
 pub fn ytfile_path(url: &str) -> Option<PathBuf> {

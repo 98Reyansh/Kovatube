@@ -3,12 +3,12 @@ use serde_json::{json, Value};
 pub const KEY: &str = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
 pub const UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-fn web_client() -> Value {
-    json!({ "clientName": "WEB", "clientVersion": "2.20231219.04.00", "hl": "en", "gl": "US" })
+pub fn web_client() -> Value {
+    json!({ "clientName": "WEB", "clientVersion": "2.20261116.00.00", "hl": "en", "gl": "US" })
 }
 
-fn music_client() -> Value {
-    json!({ "clientName": "WEB_REMIX", "clientVersion": "1.20240318.01.00", "hl": "en", "gl": "US" })
+pub fn music_client() -> Value {
+    json!({ "clientName": "WEB_REMIX", "clientVersion": "1.20241120.01.00", "hl": "en", "gl": "US" })
 }
 
 pub fn walk(v: &Value, f: &mut dyn FnMut(&Value)) {
@@ -88,6 +88,38 @@ pub fn extract_video_id(url: &str) -> Option<String> {
     None
 }
 
+fn pick_source(list: &[Value], target: i64) -> String {
+    let mut best_url = String::new();
+    let mut best_dist = i64::MAX;
+    for source in list {
+        let url = source.get("url").and_then(|u| u.as_str()).unwrap_or("");
+        if url.is_empty() {
+            continue;
+        }
+        let width = source.get("width").and_then(|w| w.as_i64()).unwrap_or(target);
+        let dist = (width - target).abs();
+        if best_url.is_empty() || dist < best_dist {
+            best_dist = dist;
+            best_url = url.to_string();
+        }
+    }
+    best_url
+}
+
+fn thumb_near(v: &Value, target: i64) -> String {
+    let list = v
+        .pointer("/thumbnail/thumbnails")
+        .or_else(|| v.pointer("/thumbnails"))
+        .and_then(|t| t.as_array());
+    if let Some(list) = list {
+        let url = pick_source(list, target);
+        if !url.is_empty() {
+            return url;
+        }
+    }
+    last_thumb(v)
+}
+
 fn last_thumb(v: &Value) -> String {
     v.pointer("/thumbnail/thumbnails")
         .or_else(|| v.pointer("/thumbnails"))
@@ -97,6 +129,37 @@ fn last_thumb(v: &Value) -> String {
         .and_then(|u| u.as_str())
         .unwrap_or("")
         .to_string()
+}
+
+fn larger_art(url: &str, width: i64) -> String {
+    if width >= 240 {
+        return url.to_string();
+    }
+    if let Some(idx) = url.rfind("=w") {
+        return format!("{}=w544-h544-l90-rj", &url[..idx]);
+    }
+    url.to_string()
+}
+
+/// YouTube Music puts artwork under musicThumbnailRenderer, not thumbnail.thumbnails.
+fn music_thumb(v: &Value) -> String {
+    let mut best_w = -1i64;
+    let mut best_url = String::new();
+    walk(v, &mut |node| {
+        let Some(list) = node.pointer("/musicThumbnailRenderer/thumbnail/thumbnails").and_then(|t| t.as_array()) else { return };
+        for thumb in list {
+            let url = thumb.get("url").and_then(|u| u.as_str()).unwrap_or("");
+            if url.is_empty() {
+                continue;
+            }
+            let width = thumb.get("width").and_then(|w| w.as_i64()).unwrap_or(0);
+            if best_url.is_empty() || width > best_w {
+                best_w = width;
+                best_url = larger_art(url, width);
+            }
+        }
+    });
+    if best_url.is_empty() { last_thumb(v) } else { best_url }
 }
 
 fn is_short(vr: &Value) -> bool {
@@ -127,9 +190,67 @@ pub fn video_card(vr: &Value) -> Option<Value> {
         "channel": channel,
         "views": views,
         "duration": text_of(vr.get("lengthText")),
-        "thumbnail": last_thumb(vr),
+        "thumbnail": thumb_near(vr, 480),
         "publishedTime": text_of(vr.get("publishedTimeText")),
         "isShort": is_short(vr),
+        "url": format!("https://www.youtube.com/watch?v={id}")
+    }))
+}
+
+fn lockup_card(lv: &Value) -> Option<Value> {
+    if lv.get("contentType").and_then(|v| v.as_str()) != Some("LOCKUP_CONTENT_TYPE_VIDEO") {
+        return None;
+    }
+    let id = lv.get("contentId").and_then(|v| v.as_str()).unwrap_or("");
+    if id.len() != 11 {
+        return None;
+    }
+    let meta = lv.pointer("/metadata/lockupMetadataViewModel");
+    let title = text_of(meta.and_then(|m| m.get("title")));
+    let mut channel = String::new();
+    let mut views = String::new();
+    if let Some(rows) = meta.and_then(|m| m.pointer("/metadata/contentMetadataViewModel/metadataRows")).and_then(|v| v.as_array()) {
+        for (i, row) in rows.iter().enumerate() {
+            let text = row
+                .get("metadataParts")
+                .and_then(|v| v.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|part| {
+                            let text = text_of(part.get("text"));
+                            if text.is_empty() { None } else { Some(text) }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            if text.is_empty() {
+                continue;
+            }
+            if i == 0 {
+                channel = text;
+            } else if views.is_empty() {
+                views = text;
+            } else {
+                views = format!("{views} · {text}");
+            }
+        }
+    }
+    let thumbnail = lv
+        .pointer("/contentImage/thumbnailViewModel/image/sources")
+        .and_then(|v| v.as_array())
+        .map(|sources| pick_source(sources, 480))
+        .unwrap_or_default();
+    Some(json!({
+        "id": id,
+        "title": title,
+        "channel": channel,
+        "views": views,
+        "duration": "",
+        "thumbnail": thumbnail,
+        "publishedTime": "",
+        "isShort": false,
         "url": format!("https://www.youtube.com/watch?v={id}")
     }))
 }
@@ -138,12 +259,16 @@ pub fn collect_videos(data: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     walk(data, &mut |v| {
-        if let Some(vr) = v.get("videoRenderer").or_else(|| v.get("gridVideoRenderer")).or_else(|| v.get("reelItemRenderer")) {
-            if let Some(card) = video_card(vr) {
-                let id = card.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                if seen.insert(id) {
-                    out.push(card);
-                }
+        let card = v
+            .get("videoRenderer")
+            .or_else(|| v.get("gridVideoRenderer"))
+            .or_else(|| v.get("reelItemRenderer"))
+            .and_then(video_card)
+            .or_else(|| v.get("lockupViewModel").and_then(lockup_card));
+        if let Some(card) = card {
+            let id = card.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if seen.insert(id) {
+                out.push(card);
             }
         }
     });
@@ -254,9 +379,38 @@ fn find_string(v: &Value, key: &str) -> String {
     found
 }
 
+fn endpoint_id(r: &Value, path: &str) -> String {
+    r.pointer(path).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+
+fn music_video_id(r: &Value) -> String {
+    for path in ["/playlistItemData/videoId", "/navigationEndpoint/watchEndpoint/videoId"] {
+        let id = endpoint_id(r, path);
+        if id.len() == 11 {
+            return id;
+        }
+    }
+    let found = find_string(r, "videoId");
+    if found.len() == 11 { found } else { String::new() }
+}
+
+fn music_kind(browse_id: &str, video_id: &str, page_type: &str) -> &'static str {
+    if !video_id.is_empty() {
+        return "song";
+    }
+    if page_type.contains("ARTIST") || page_type.contains("USER_CHANNEL") || browse_id.starts_with("UC") {
+        return "artist";
+    }
+    if page_type.contains("ALBUM") || browse_id.starts_with("MPRE") {
+        return "album";
+    }
+    "playlist"
+}
+
 fn music_list_item(r: &Value) -> Option<Value> {
-    let video_id = find_string(r, "videoId");
-    let browse_id = find_string(r, "browseId");
+    let video_id = music_video_id(r);
+    let browse_id = endpoint_id(r, "/navigationEndpoint/browseEndpoint/browseId");
+    let browse_id = if browse_id.is_empty() { find_string(r, "browseId") } else { browse_id };
     if video_id.is_empty() && browse_id.is_empty() {
         return None;
     }
@@ -272,6 +426,7 @@ fn music_list_item(r: &Value) -> Option<Value> {
         .pointer("/fixedColumns/0/musicResponsiveListItemFixedColumnRenderer/text")
         .map(|v| text_of(Some(v)))
         .unwrap_or_default();
+    let page_type = endpoint_id(r, "/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType");
     Some(json!({
         "videoId": video_id,
         "browseId": browse_id,
@@ -279,24 +434,25 @@ fn music_list_item(r: &Value) -> Option<Value> {
         "subtitle": subtitle,
         "artist": subtitle,
         "duration": duration,
-        "thumbnail": last_thumb(r),
-        "kind": if video_id.is_empty() { "playlist" } else { "song" }
+        "thumbnail": music_thumb(r),
+        "kind": music_kind(&browse_id, &video_id, &page_type)
     }))
 }
 
 fn music_card(r: &Value) -> Option<Value> {
-    let video_id = find_string(r, "videoId");
-    let browse_id = find_string(r, "browseId");
+    let video_id = music_video_id(r);
+    let browse_id = endpoint_id(r, "/navigationEndpoint/browseEndpoint/browseId");
     if video_id.is_empty() && browse_id.is_empty() {
         return None;
     }
+    let page_type = endpoint_id(r, "/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType");
     Some(json!({
         "videoId": video_id,
         "browseId": browse_id,
         "title": text_of(r.get("title")),
         "subtitle": text_of(r.get("subtitle")),
-        "thumbnail": last_thumb(r),
-        "kind": if video_id.is_empty() { "playlist" } else { "song" }
+        "thumbnail": music_thumb(r),
+        "kind": music_kind(&browse_id, &video_id, &page_type)
     }))
 }
 
@@ -361,6 +517,52 @@ fn music_continuation(data: &Value) -> String {
     token
 }
 
+fn named_title(browse_id: &str) -> String {
+    match browse_id {
+        "FEmusic_liked_videos" | "VLLM" => "Liked Music".to_string(),
+        "FEmusic_liked_playlists" => "Liked playlists".to_string(),
+        "FEmusic_history" => "History".to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub fn music_page(data: &Value, browse_id: &str) -> Value {
+    let mut header_node = None;
+    walk(data, &mut |v| {
+        if header_node.is_some() {
+            return;
+        }
+        for key in ["musicResponsiveHeaderRenderer", "musicEditablePlaylistDetailHeaderRenderer", "musicDetailHeaderRenderer", "musicImmersiveHeaderRenderer"] {
+            if let Some(header) = v.get(key) {
+                header_node = Some(header.clone());
+                return;
+            }
+        }
+    });
+    let (title, subtitle, artist, thumbnail) = if let Some(header) = header_node {
+        let title = text_of(header.get("title"));
+        let mut subtitle = text_of(header.get("subtitle"));
+        let second = text_of(header.get("secondSubtitle"));
+        if subtitle.is_empty() {
+            subtitle = second;
+        } else if !second.is_empty() {
+            subtitle = format!("{subtitle} · {second}");
+        }
+        (title, subtitle, text_of(header.get("straplineTextOne")), music_thumb(&header))
+    } else {
+        (String::new(), String::new(), String::new(), String::new())
+    };
+    let title = if title.is_empty() { named_title(browse_id) } else { title };
+    let tracks = music_tracks(data);
+    json!({
+        "header": { "title": title, "subtitle": subtitle, "artist": artist, "thumbnail": thumbnail },
+        "shelves": music_shelves(data),
+        "tracks": tracks,
+        "items": tracks,
+        "continuation": music_continuation(data)
+    })
+}
+
 pub async fn music_browse(client: &reqwest::Client, browse_id: &str, continuation: &str, authed_body: Option<Value>) -> Result<Value, String> {
     let url = format!("https://music.youtube.com/youtubei/v1/browse?key={KEY}&prettyPrint=false");
     let body = if let Some(body) = authed_body {
@@ -378,28 +580,11 @@ pub async fn music_browse(client: &reqwest::Client, browse_id: &str, continuatio
             ("Origin", "https://music.youtube.com"),
             ("Referer", "https://music.youtube.com/"),
             ("X-YouTube-Client-Name", "67"),
-            ("X-YouTube-Client-Version", "1.20240318.01.00"),
+            ("X-YouTube-Client-Version", "1.20241120.01.00"),
         ],
     )
     .await?;
-    let header_title = {
-        let mut title = String::new();
-        walk(&data, &mut |v| {
-            if title.is_empty() {
-                if let Some(h) = v.get("musicDetailHeaderRenderer").or_else(|| v.get("musicImmersiveHeaderRenderer")) {
-                    title = text_of(h.get("title"));
-                }
-            }
-        });
-        if title.is_empty() { browse_id.to_string() } else { title }
-    };
-    Ok(json!({
-        "header": { "title": header_title, "subtitle": "", "thumbnail": "" },
-        "shelves": music_shelves(&data),
-        "tracks": music_tracks(&data),
-        "items": music_tracks(&data),
-        "continuation": music_continuation(&data)
-    }))
+    Ok(music_page(&data, browse_id))
 }
 
 pub async fn music_search(client: &reqwest::Client, query: &str) -> Value {
@@ -508,11 +693,20 @@ pub fn pick_pair(data: &Value, quality: &str) -> Option<MediaPair> {
             plain_url(f).is_some() && mime.starts_with("audio/") && mime.contains("mp4a")
         })
         .collect();
+    let prefer_english = quality != "audio";
     audios.sort_by_key(|f| {
         let mime = f.get("mimeType").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
-        let english = mime.contains("en") || f.get("audioTrack").and_then(|a| a.get("id")).and_then(|v| v.as_str()).unwrap_or("").contains(".en");
+        let english = prefer_english && (mime.contains("en") || f.get("audioTrack").and_then(|a| a.get("id")).and_then(|v| v.as_str()).unwrap_or("").contains(".en"));
         std::cmp::Reverse((english, f.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0)))
     });
+    if quality == "audio" {
+        let audio = audios.first()?;
+        return Some(MediaPair {
+            video_url: String::new(),
+            audio_url: plain_url(audio)?.to_string(),
+            height: 0,
+        });
+    }
     let video = videos.first()?;
     let audio = audios.first()?;
     Some(MediaPair {
@@ -1035,12 +1229,22 @@ fn lrc_time(stamp: &str) -> Option<f64> {
     Some(m * 60.0 + s + frac)
 }
 
-pub async fn lyrics_for(client: &reqwest::Client, title: &str, artist: &str, duration: &str) -> Value {
+const LYRIC_UA: &str = "Kovatube/1.2 (https://github.com/98Reyansh/Kovatube; 98reyansh@users.noreply.github.com)";
+
+pub async fn lyrics_for(client: &reqwest::Client, title: &str, artist: &str, album: &str, duration: &str, video_id: &str) -> Value {
+    let title = lyric_query_title(title);
+    let artist = primary_artist(artist);
     let dur = duration_seconds(duration);
+    if let Some(ttml) = better_ttml(client, &title, &artist, album, dur, video_id).await {
+        return lyric_payload(ttml, "Better Lyrics", "Lyrics · Better Lyrics");
+    }
+    if let Some(ttml) = lrcred_ttml(client, &title, &artist, dur).await {
+        return lyric_payload(ttml, "lrc.red", "Lyrics · lrc.red");
+    }
     let url = format!(
         "https://lrclib.net/api/search?track_name={}&artist_name={}",
-        urlencoding::encode(title),
-        urlencoding::encode(artist)
+        urlencoding::encode(&title),
+        urlencoding::encode(&artist)
     );
     let hits = match get_json(client, &url).await {
         Ok(Value::Array(items)) => items,
@@ -1053,9 +1257,12 @@ pub async fn lyrics_for(client: &reqwest::Client, title: &str, artist: &str, dur
         let mut score = 0.0;
         if name == title.to_ascii_lowercase() { score += 8.0; }
         else if !title.is_empty() && (name.contains(&title.to_ascii_lowercase()) || title.to_ascii_lowercase().contains(&name)) { score += 3.0; }
-        if !artist.is_empty() && (by == artist.to_ascii_lowercase() || by.contains(&artist.to_ascii_lowercase())) { score += 4.0; }
+        if !artist.is_empty() && (by == artist.to_ascii_lowercase() || by.contains(&artist.to_ascii_lowercase()) || artist.to_ascii_lowercase().contains(&by)) { score += 4.0; }
         if let (Some(d), Some(want)) = (hit.get("duration").and_then(|v| v.as_f64()), dur) {
-            score -= (d - want).abs() / 5.0;
+            let diff = (d - want).abs();
+            // A different cut of the same name (remix, extended intro) is what
+            // throws the words off the recording that is actually playing.
+            if diff > 12.0 { score -= 30.0; } else { score -= diff; }
         }
         if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
             best = Some((score, hit));
@@ -1078,6 +1285,214 @@ pub async fn lyrics_for(client: &reqwest::Client, title: &str, artist: &str, dur
     }
 }
 
+fn lyric_payload(ttml: String, source: &str, footer: &str) -> Value {
+    let lines = ttml_lines(&ttml);
+    json!({
+        "ok": true,
+        "ttml": ttml,
+        "synced": if lines.len() >= 2 { Value::Array(lines) } else { Value::Null },
+        "syncType": "word",
+        "source": source,
+        "lyrics": "",
+        "footer": footer,
+    })
+}
+
+fn lyric_query_title(title: &str) -> String {
+    let mut out = title.trim().to_string();
+    for sep in ['[', '('] {
+        if let Some(i) = out.find(sep) {
+            let tail = out[i..].to_ascii_lowercase();
+            if tail.contains("official") || tail.contains("lyric") || tail.contains("audio")
+                || tail.contains("from ") || tail.contains("video") || tail.contains("visual")
+            {
+                out.truncate(i);
+            }
+        }
+    }
+    out.trim().trim_end_matches('-').trim().to_string()
+}
+
+fn primary_artist(artist: &str) -> String {
+    let cut = artist.split([',', '&', '·']).next().unwrap_or(artist);
+    let cut = cut.split(" feat").next().unwrap_or(cut);
+    let cut = cut.split(" ft.").next().unwrap_or(cut);
+    cut.trim().to_string()
+}
+
+async fn better_ttml(client: &reqwest::Client, title: &str, artist: &str, album: &str, dur: Option<f64>, video_id: &str) -> Option<String> {
+    if title.is_empty() && artist.is_empty() {
+        return None;
+    }
+    let seconds = dur.map(|n| format!("{}", n.round() as i64)).unwrap_or_default();
+    let url = format!(
+        "https://api.betterlyrics.org/getLyrics?s={}&a={}&al={}&d={}&videoId={}",
+        urlencoding::encode(title),
+        urlencoding::encode(artist),
+        urlencoding::encode(album),
+        urlencoding::encode(&seconds),
+        urlencoding::encode(video_id),
+    );
+    let data = lyric_json(client, &url).await?;
+    let ttml = data.get("ttml").and_then(|v| v.as_str()).unwrap_or("");
+    if ttml.contains("<p") { Some(ttml.to_string()) } else { None }
+}
+
+async fn lrcred_ttml(client: &reqwest::Client, title: &str, artist: &str, dur: Option<f64>) -> Option<String> {
+    if title.is_empty() {
+        return None;
+    }
+    let url = format!("https://lrc.red/search.json?q={}", urlencoding::encode(&format!("{title} {artist}").trim()));
+    let data = lyric_json(client, &url).await?;
+    let hits = data.get("hits").and_then(|v| v.as_array())?;
+    let mut best: Option<(f64, String)> = None;
+    for hit in hits {
+        let name = hit.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let by = hit.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+        let isrc = hit.get("isrc").and_then(|v| v.as_str()).unwrap_or("");
+        if isrc.len() < 8 {
+            continue;
+        }
+        let mut score = title_score(title, name) + artist_score(artist, by);
+        if score < 6.0 {
+            continue;
+        }
+        if let (Some(d), Some(want)) = (hit.get("duration").and_then(|v| v.as_f64()), dur) {
+            let diff = (d - want).abs();
+            if diff > 8.0 {
+                continue;
+            }
+            score -= diff;
+        }
+        if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+            best = Some((score, isrc.to_string()));
+        }
+    }
+    let (_, isrc) = best?;
+    let resp = client.get(format!("https://lrc.red/s/{isrc}.ttml")).header("User-Agent", LYRIC_UA).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
+    if text.contains("<p") { Some(text) } else { None }
+}
+
+async fn lyric_json(client: &reqwest::Client, url: &str) -> Option<Value> {
+    let resp = client.get(url).header("User-Agent", LYRIC_UA).header("Accept", "application/json").send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json().await.ok()
+}
+
+fn title_score(want: &str, got: &str) -> f64 {
+    let want = want.to_ascii_lowercase();
+    let got = got.to_ascii_lowercase();
+    if want == got { 8.0 }
+    else if !want.is_empty() && (got.contains(&want) || want.contains(&got)) { 4.0 }
+    else { 0.0 }
+}
+
+fn artist_score(want: &str, got: &str) -> f64 {
+    let want = want.to_ascii_lowercase();
+    let got = got.to_ascii_lowercase();
+    if want.is_empty() { return 0.0; }
+    if want == got || got.contains(&want) || want.contains(&got) { 4.0 } else { 0.0 }
+}
+
+fn ttml_lines(ttml: &str) -> Vec<Value> {
+    let mut lines = Vec::new();
+    let mut rest = ttml;
+    while let Some(start) = rest.find("<p ") {
+        rest = &rest[start + 3..];
+        let Some(tag_end) = rest.find('>') else { break };
+        let open = &rest[..tag_end];
+        rest = &rest[tag_end + 1..];
+        let Some(close) = rest.find("</p>") else { break };
+        let inner = &rest[..close];
+        rest = &rest[close + 4..];
+        let Some(t) = attr_value(open, "begin").and_then(|v| ttml_time(&v)) else { continue };
+        let end = attr_value(open, "end").and_then(|v| ttml_time(&v));
+        let (words, text) = ttml_spans(inner);
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        let mut line = json!({ "t": t, "text": text });
+        if let Some(end) = end { line["end"] = json!(end); }
+        if !words.is_empty() { line["words"] = Value::Array(words); }
+        lines.push(line);
+    }
+    lines
+}
+
+fn ttml_spans(inner: &str) -> (Vec<Value>, String) {
+    let mut words = Vec::new();
+    let mut text = String::new();
+    let mut i = 0;
+    while i < inner.len() {
+        if inner.as_bytes()[i] == b'<' && inner[i..].starts_with("<span") {
+            if let Some(rel) = inner[i..].find('>') {
+                let open = &inner[i + 5..i + rel];
+                let after = i + rel + 1;
+                if let Some(end_rel) = inner[after..].find("</span>") {
+                    let raw = &inner[after..after + end_rel];
+                    let w = raw.trim();
+                    let after_span = after + end_rel + "</span>".len();
+                    let sep = if inner[after_span..].starts_with(char::is_whitespace) { " " } else { "" };
+                    if let Some(t) = attr_value(open, "begin").and_then(|v| ttml_time(&v)) {
+                        if !w.is_empty() {
+                            let mut word = json!({ "t": t, "w": w, "sep": sep });
+                            if let Some(end) = attr_value(open, "end").and_then(|v| ttml_time(&v)) {
+                                word["end"] = json!(end);
+                            }
+                            words.push(word);
+                        }
+                    }
+                    text.push_str(raw);
+                    if sep == " " { text.push(' '); }
+                    i = after_span;
+                    continue;
+                }
+            }
+        }
+        if inner.as_bytes().get(i) == Some(&b'<') {
+            if let Some(rel) = inner[i..].find('>') {
+                i += rel + 1;
+                continue;
+            }
+        }
+        let ch = inner[i..].chars().next().unwrap_or(' ');
+        if !ch.is_whitespace() || !text.ends_with(' ') {
+            text.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    (words, text)
+}
+
+fn attr_value(tag: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')? + start;
+    Some(tag[start..end].to_string())
+}
+
+fn ttml_time(raw: &str) -> Option<f64> {
+    let raw = raw.trim();
+    if raw.contains(':') {
+        let parts: Vec<&str> = raw.split(':').collect();
+        if parts.len() == 3 {
+            let h: f64 = parts[0].parse().ok()?;
+            let m: f64 = parts[1].parse().ok()?;
+            let s: f64 = parts[2].parse().ok()?;
+            return Some(h * 3600.0 + m * 60.0 + s);
+        }
+        return lrc_time(raw);
+    }
+    raw.parse().ok()
+}
+
 fn duration_seconds(duration: &str) -> Option<f64> {
     if duration.is_empty() { return None; }
     let parts: Vec<&str> = duration.split(':').collect();
@@ -1096,6 +1511,9 @@ fn duration_seconds(duration: &str) -> Option<f64> {
 }
 
 pub fn stream_format(quality: &str) -> String {
+    if quality == "audio" {
+        return "bestaudio[ext=m4a]/bestaudio".into();
+    }
     let cap: u64 = if quality.is_empty() || quality == "auto" {
         1080
     } else {
@@ -1126,6 +1544,20 @@ mod tests {
         let cues = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHello &amp; welcome\n");
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0]["text"], "Hello & welcome");
+    }
+
+    #[test]
+    fn reads_word_times_from_ttml() {
+        let lines = ttml_lines(r#"<p begin="27.395" end="28.960"><span begin="27.395" end="27.549">I</span> <span begin="27.549" end="28.960">been</span></p>"#);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["text"], "I been");
+        assert!((lines[0]["words"][0]["t"].as_f64().unwrap() - 27.395).abs() < 0.001);
+        assert_eq!(lines[0]["words"][1]["w"], "been");
+    }
+
+    #[test]
+    fn drops_video_suffix_from_lyric_title() {
+        assert_eq!(lyric_query_title("Flower In A Hurricane [From GTAVI: Original Score]"), "Flower In A Hurricane");
     }
 
     #[test]

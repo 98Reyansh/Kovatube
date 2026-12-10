@@ -1,3 +1,4 @@
+use crate::paths;
 use crate::proxy;
 use crate::state::{AppState, Relay};
 use crate::youtube::{self, MediaPair};
@@ -54,7 +55,7 @@ pub async fn resolve(state: &AppState, app: &AppHandle, video_id: &str, quality:
             match item {
                 Ok((video, audio, source)) => {
                     remember(state, &key, &video, &audio, &source);
-                    if source == "innertube" {
+                    if source == "innertube" && !video.is_empty() {
                         let probe_video = video.clone();
                         let probe_audio = audio.clone();
                         let client = state.http.clone();
@@ -87,6 +88,9 @@ fn remember(state: &AppState, key: &str, video: &str, audio: &str, source: &str)
 }
 
 async fn pair_readable(client: &reqwest::Client, video: &str, audio: &str) -> bool {
+    if video.is_empty() {
+        return deep(client, audio).await;
+    }
     async fn deep(client: &reqwest::Client, url: &str) -> bool {
         let Ok(parsed) = url::Url::parse(url) else { return false };
         let clen: u64 = parsed.query_pairs().find(|(k, _)| k == "clen").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
@@ -120,6 +124,12 @@ async fn ytdlp_pair(video_id: &str, quality: &str) -> Result<(String, String), S
     )
     .await?;
     let lines: Vec<&str> = output.lines().map(str::trim).filter(|l| l.starts_with("http")).collect();
+    // Audio-only format selectors print one URL. Requiring a pair made every
+    // online song fail once the player response had no plain video URL.
+    if quality == "audio" {
+        let audio = lines.first().copied().filter(|url| !url.is_empty()).ok_or("yt-dlp could not resolve audio")?;
+        return Ok((String::new(), audio.to_string()));
+    }
     if lines.len() < 2 {
         return Err("yt-dlp could not resolve streams".into());
     }
@@ -245,13 +255,37 @@ pub fn stop(state: &AppState, video_id: &str) {
     }
 }
 
-pub async fn audio_only(state: &AppState, app: &AppHandle, video_id: &str) -> Value {
+fn cached_audio(state: &AppState, video_id: &str) -> Option<std::path::PathBuf> {
+    let path = state.paths.stream_cache.join(format!("{video_id}.m4a"));
+    let meta = std::fs::metadata(&path).ok()?;
+    let fresh = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age.as_secs() < 6 * 3600)
+        .unwrap_or(false);
+    if meta.len() > 32 * 1024 && fresh { Some(path) } else { None }
+}
+
+pub async fn audio_only(state: &AppState, app: &AppHandle, video_id: &str, fresh: bool) -> Value {
+    if !fresh {
+        if let Some(path) = cached_audio(state, video_id) {
+            return json!({
+                "ok": true,
+                "audioUrl": paths::playback_url(state.proxy_port, &path),
+                "source": "cache"
+            });
+        }
+    } else if let Ok(mut cache) = state.url_cache.lock() {
+        cache.remove(&format!("{video_id}|audio"));
+    }
     match resolve(state, app, video_id, "audio", false).await {
-        Ok((_, audio, source)) => json!({
+        Ok((_, audio, source)) if !audio.is_empty() => json!({
             "ok": true,
             "audioUrl": proxy::proxied(state.proxy_port, &audio),
             "source": source
         }),
+        Ok(_) => json!({ "ok": false, "reason": "no audio stream" }),
         Err(e) => json!({ "ok": false, "reason": e }),
     }
 }
